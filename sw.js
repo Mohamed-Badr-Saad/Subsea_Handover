@@ -2,7 +2,7 @@
    Keeps the app shell on the device so it opens instantly and works offline.
    Data (Supabase) never goes through this cache. Shows push notifications and
    opens the right page on tap. Bump VERSION whenever any app file changes. */
-var VERSION = "sc-2026-12-16-1";
+var VERSION = "sc-2026-12-16-2";
 var SHELL = [
   "./", "index.html", "manifest.webmanifest",
   "css/app.css",

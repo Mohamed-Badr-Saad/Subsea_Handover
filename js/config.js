@@ -15,5 +15,5 @@ window.SUBSEA_CONFIG = {
   // ever sent to them ("Confirm email" is switched off in Supabase).
   loginDomain: "subsea-handover.app",
   // Web Push VAPID PUBLIC key (base64url). Leave blank to disable phone push.
-  vapidPublicKey: ""
+  vapidPublicKey: "BKKAAxBZN_ZU90ty8mUWLadnK99X0dLHXSr1cDlPc-F-sP0TanmDlvZ50XFDEMdhFtBeTsjMMPd8hF7iPIiJOHw"
 };
