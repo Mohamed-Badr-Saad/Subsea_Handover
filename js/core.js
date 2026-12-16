@@ -1,0 +1,295 @@
+/* ==========================================================================
+   core.js - small helpers the rest of the app leans on: preferences,
+   formatting, DOM/UI bits (toast, busy, modal, confirm), password eye.
+   ========================================================================== */
+(function (global) {
+  "use strict";
+
+  var t = global.t;
+
+  function uuid() {
+    if (global.crypto && typeof crypto.randomUUID === "function") { return crypto.randomUUID(); }
+    return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function (c) {
+      var r = (Math.random() * 16) | 0;
+      return (c === "x" ? r : ((r & 0x3) | 0x8)).toString(16);
+    });
+  }
+
+  function esc(s) {
+    if (s === null || s === undefined) { return ""; }
+    return String(s)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+
+  function debounce(fn, ms) {
+    var timer = null;
+    return function () {
+      var args = arguments, self = this;
+      if (timer) { clearTimeout(timer); }
+      timer = setTimeout(function () { fn.apply(self, args); }, ms);
+    };
+  }
+
+  function normalize(s) {
+    if (!s) { return ""; }
+    return String(s).toLowerCase().replace(/\s+/g, " ").trim();
+  }
+
+  /* ----------------------------------------------------------- Preferences */
+
+  var memoryPrefs = {};
+  var lsOk = (function () {
+    try { localStorage.setItem("__sc", "1"); localStorage.removeItem("__sc"); return true; }
+    catch (e) { return false; }
+  })();
+
+  var Prefs = {
+    available: lsOk,
+    get: function (key, fallback) {
+      var raw;
+      if (lsOk) { try { raw = localStorage.getItem("sc." + key); } catch (e) { raw = null; } }
+      else { raw = memoryPrefs[key]; }
+      if (raw === null || raw === undefined) { return fallback; }
+      try { return JSON.parse(raw); } catch (e) { return fallback; }
+    },
+    set: function (key, value) {
+      var raw = JSON.stringify(value);
+      if (lsOk) { try { localStorage.setItem("sc." + key, raw); } catch (e) { memoryPrefs[key] = raw; } }
+      else { memoryPrefs[key] = raw; }
+    },
+    remove: function (key) {
+      if (lsOk) { try { localStorage.removeItem("sc." + key); } catch (e) {} }
+      delete memoryPrefs[key];
+    }
+  };
+
+  var Session = {
+    get: function (key, fallback) {
+      try {
+        var raw = sessionStorage.getItem("sc." + key);
+        return raw === null ? fallback : JSON.parse(raw);
+      } catch (e) { return memoryPrefs["session." + key] === undefined ? fallback : memoryPrefs["session." + key]; }
+    },
+    set: function (key, value) {
+      try { sessionStorage.setItem("sc." + key, JSON.stringify(value)); }
+      catch (e) { memoryPrefs["session." + key] = value; }
+    },
+    remove: function (key) {
+      try { sessionStorage.removeItem("sc." + key); } catch (e) {}
+      delete memoryPrefs["session." + key];
+    }
+  };
+
+  /* ------------------------------------------------------------ Formatting */
+
+  function locale() { return "en-GB"; }
+  function parseDate(v) {
+    if (!v) { return null; }
+    var d = (v instanceof Date) ? v : new Date(v);
+    return isNaN(d.getTime()) ? null : d;
+  }
+
+  var Fmt = {
+    date: function (v) {
+      var d = parseDate(v);
+      if (!d) { return "—"; }
+      try { return new Intl.DateTimeFormat(locale(), { day: "2-digit", month: "short", year: "numeric" }).format(d); }
+      catch (e) { return d.toDateString(); }
+    },
+    dateTime: function (v) {
+      var d = parseDate(v);
+      if (!d) { return "—"; }
+      try {
+        return new Intl.DateTimeFormat(locale(), {
+          day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit"
+        }).format(d);
+      } catch (e) { return d.toLocaleString(); }
+    },
+    ago: function (v) {
+      var d = parseDate(v);
+      if (!d) { return "—"; }
+      var mins = Math.floor((Date.now() - d.getTime()) / 60000);
+      if (mins < 1) { return t("common.justNow"); }
+      if (mins < 60) { return mins + " min"; }
+      var hrs = Math.floor(mins / 60);
+      if (hrs < 24) { return hrs + " h"; }
+      return Fmt.date(d);
+    },
+    num: function (n) {
+      try { return new Intl.NumberFormat(locale()).format(n || 0); }
+      catch (e) { return String(n || 0); }
+    },
+    isoDay: function (v) {
+      var d = parseDate(v) || new Date();
+      var m = String(d.getMonth() + 1).padStart(2, "0");
+      var day = String(d.getDate()).padStart(2, "0");
+      return d.getFullYear() + "-" + m + "-" + day;
+    }
+  };
+
+  /* -------------------------------------------------------------- UI bits */
+
+  var toastHost = null, busyEl = null, busyCount = 0;
+
+  function toast(message, kind) {
+    if (!toastHost) { toastHost = document.getElementById("toast-host"); }
+    if (!toastHost) { return; }
+    var el = document.createElement("div");
+    el.className = "toast" + (kind ? " " + kind : "");
+    el.textContent = message;
+    toastHost.appendChild(el);
+    setTimeout(function () {
+      el.style.transition = "opacity .25s";
+      el.style.opacity = "0";
+      setTimeout(function () { if (el.parentNode) { el.parentNode.removeChild(el); } }, 260);
+    }, kind === "err" ? 5200 : 2800);
+  }
+
+  function busy(on, label) {
+    if (!busyEl) { busyEl = document.getElementById("busy"); }
+    if (!busyEl) { return; }
+    busyCount = Math.max(0, busyCount + (on ? 1 : -1));
+    var lab = document.getElementById("busy-label");
+    if (lab) { lab.textContent = label || t("common.loading"); }
+    busyEl.classList.toggle("hidden", busyCount === 0);
+  }
+
+  /* Promise-based modal. buttons: [{label, kind, value, primary, before}]
+     `render` receives the body element so callers can wire up their own DOM. */
+  function modal(opts) {
+    return new Promise(function (resolve) {
+      var host = document.getElementById("modal-host");
+      var titleEl = document.getElementById("modal-title");
+      var bodyEl = document.getElementById("modal-body");
+      var footEl = document.getElementById("modal-foot");
+      var box = host.querySelector(".modal");
+
+      titleEl.textContent = opts.title || "";
+      bodyEl.innerHTML = "";
+      footEl.innerHTML = "";
+      box.classList.toggle("wide", !!opts.wide);
+
+      if (typeof opts.body === "string") { bodyEl.innerHTML = opts.body; }
+      else if (opts.body) { bodyEl.appendChild(opts.body); }
+
+      var done = false;
+      function close(value) {
+        if (done) { return; }
+        done = true;
+        host.classList.add("hidden");
+        document.removeEventListener("keydown", onKey);
+        bodyEl.innerHTML = "";
+        footEl.innerHTML = "";
+        resolve(value);
+      }
+      function onKey(e) { if (e.key === "Escape") { close(undefined); } }
+
+      (opts.buttons || [{ label: t("common.close"), value: undefined }]).forEach(function (b) {
+        var btn = document.createElement("button");
+        btn.className = "btn" + (b.primary ? " primary" : "") + (b.kind ? " " + b.kind : "");
+        btn.textContent = b.label;
+        btn.addEventListener("click", function () {
+          if (b.before) {
+            var r = b.before(bodyEl);
+            if (r === false) { return; }
+            if (r && typeof r.then === "function") {
+              r.then(function (rv) { if (rv !== false) { close(rv === undefined ? b.value : rv); } });
+              return;
+            }
+            if (r !== undefined && r !== true) { close(r); return; }
+          }
+          close(b.value);
+        });
+        footEl.appendChild(btn);
+      });
+
+      document.getElementById("modal-close").onclick = function () { close(undefined); };
+      document.getElementById("modal-backdrop").onclick = function () { close(undefined); };
+      document.addEventListener("keydown", onKey);
+
+      host.classList.remove("hidden");
+      if (opts.render) { opts.render(bodyEl, close); }
+      var focusable = bodyEl.querySelector("input, textarea, select");
+      if (focusable) { setTimeout(function () { focusable.focus(); }, 40); }
+    });
+  }
+
+  function confirm(message, opts) {
+    opts = opts || {};
+    return modal({
+      title: opts.title || t("common.confirm"),
+      body: "<p>" + esc(message) + "</p>",
+      buttons: [
+        { label: t("common.cancel"), value: false },
+        { label: opts.okLabel || t("common.confirm"), value: true, primary: !opts.danger, kind: opts.danger ? "danger" : "" }
+      ]
+    }).then(function (v) { return v === true; });
+  }
+
+  /* --------------------------------------------------- Show-password eye */
+
+  var EYE_OPEN = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12 5c-5 0-9 4.5-10 7 1 2.5 5 7 10 7s9-4.5 10-7c-1-2.5-5-7-10-7zm0 11.5a4.5 4.5 0 1 1 0-9 4.5 4.5 0 0 1 0 9zm0-7a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z"/></svg>';
+  var EYE_SHUT = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M2.8 4.2 4.2 2.8l17 17-1.4 1.4-3.2-3.2A10.6 10.6 0 0 1 12 19c-5 0-9-4.5-10-7a13 13 0 0 1 3.6-4.6L2.8 4.2zM12 5c5 0 9 4.5 10 7a12.7 12.7 0 0 1-2.9 4l-3.2-3.2A4.5 4.5 0 0 0 10.2 7.1L8.1 5A10.4 10.4 0 0 1 12 5zm-4.4 5 1.5 1.5a2.5 2.5 0 0 0 3.3 3.3l1.5 1.5A4.5 4.5 0 0 1 7.6 10z"/></svg>';
+
+  function addPasswordEye(input) {
+    if (input.getAttribute("data-eye")) { return; }
+    input.setAttribute("data-eye", "1");
+    var hadFocus = document.activeElement === input;
+    var wrap = document.createElement("span");
+    wrap.className = "pw-wrap";
+    input.parentNode.insertBefore(wrap, input);
+    wrap.appendChild(input);
+    var btn = document.createElement("button");
+    btn.type = "button"; btn.className = "pw-eye"; btn.tabIndex = -1;
+    btn.setAttribute("aria-label", t("auth.show")); btn.title = t("auth.show");
+    btn.innerHTML = EYE_OPEN;
+    btn.addEventListener("mousedown", function (e) { e.preventDefault(); });
+    btn.addEventListener("click", function () {
+      var showing = input.type === "text";
+      input.type = showing ? "password" : "text";
+      btn.innerHTML = showing ? EYE_OPEN : EYE_SHUT;
+      btn.title = t(showing ? "auth.show" : "auth.hide");
+      btn.setAttribute("aria-label", btn.title);
+      btn.classList.toggle("on", !showing);
+    });
+    wrap.appendChild(btn);
+    if (hadFocus) { input.focus(); }
+  }
+  function scanPasswords(root) {
+    var list = (root || document).querySelectorAll('input[type="password"]:not([data-eye])');
+    for (var i = 0; i < list.length; i++) { addPasswordEye(list[i]); }
+  }
+  function watchPasswords() {
+    scanPasswords(document);
+    if (typeof MutationObserver !== "function") { return; }
+    new MutationObserver(function () { scanPasswords(document); })
+      .observe(document.body, { childList: true, subtree: true });
+  }
+  if (document.readyState === "loading") { document.addEventListener("DOMContentLoaded", watchPasswords); }
+  else { watchPasswords(); }
+
+  /* Credits (same developer as the Instruments app). */
+  var DEVELOPER = {
+    name: "Mohamed Badr",
+    linkedin: "https://www.linkedin.com/in/mohamed-badr-95283b278",
+    portfolio: "https://mohamed-badr-nine.vercel.app/"
+  };
+  function creditsHtml(extraClass) {
+    function link(href, label, icon) {
+      return '<a class="credit-link" href="' + href + '" target="_blank" rel="noopener noreferrer">' + icon + "<span>" + label + "</span></a>";
+    }
+    var inIcon = '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M4.98 3.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5zM3 9h4v12H3zM9.5 9h3.8v1.7h.1c.5-1 1.8-2 3.8-2 4 0 4.8 2.6 4.8 6V21h-4v-5.6c0-1.3 0-3-1.9-3s-2.1 1.4-2.1 2.9V21h-4z"/></svg>';
+    var webIcon = '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm6.9 6h-3a15.7 15.7 0 0 0-1.4-3.6A8 8 0 0 1 18.9 8zM12 4c.8 1.2 1.5 2.5 1.9 4h-3.8c.4-1.5 1.1-2.8 1.9-4zM4.3 14a8.2 8.2 0 0 1 0-4h3.4a16.5 16.5 0 0 0 0 4zm.8 2h3a15.7 15.7 0 0 0 1.4 3.6A8 8 0 0 1 5.1 16zm3-8h-3a8 8 0 0 1 4.4-3.6C8.9 5.5 8.4 6.7 8.1 8zM12 20c-.8-1.2-1.5-2.5-1.9-4h3.8c-.4 1.5-1.1 2.8-1.9 4zm2.3-6H9.7a14.7 14.7 0 0 1 0-4h4.6a14.7 14.7 0 0 1 0 4zm.2 5.6c.6-1.1 1.1-2.3 1.4-3.6h3a8 8 0 0 1-4.4 3.6zm1.8-5.6a16.5 16.5 0 0 0 0-4h3.4a8.2 8.2 0 0 1 0 4z"/></svg>';
+    return '<div class="credits' + (extraClass ? " " + extraClass : "") + '">' +
+      '<div class="credit-by">Developed by: <b>' + esc(DEVELOPER.name) + "</b></div>" +
+      '<div class="credit-links">' + link(DEVELOPER.linkedin, "LinkedIn", inIcon) + link(DEVELOPER.portfolio, "Portfolio", webIcon) + "</div></div>";
+  }
+
+  global.Util = { uuid: uuid, esc: esc, debounce: debounce, normalize: normalize };
+  global.Prefs = Prefs;
+  global.Session = Session;
+  global.Fmt = Fmt;
+  global.Credits = { developer: DEVELOPER, html: creditsHtml };
+  global.UI = { toast: toast, busy: busy, modal: modal, confirm: confirm, scanPasswords: scanPasswords };
+})(window);

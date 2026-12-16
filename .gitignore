@@ -1,0 +1,10 @@
+node_modules/
+.DS_Store
+*.log
+.env
+.dev.vars
+# never commit real exported data
+*_cleaned.xlsx
+HandoverData*/
+data/
+*.rar
